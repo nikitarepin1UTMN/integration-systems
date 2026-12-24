@@ -1,0 +1,14 @@
+# Дополнение к docker-compose.yml для e2e-теста: вместо стенда — мок.
+services:
+  mock-api:
+    image: python:3.12-alpine
+    command: ["python", "/app/mock_api.py"]
+    volumes:
+      - ./tests/mock_api.py:/app/mock_api.py:ro
+    ports:
+      - "18080:8080"
+
+  n8n:
+    depends_on:
+      mock-api:
+        condition: service_started

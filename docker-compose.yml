@@ -1,0 +1,54 @@
+# Интеграционное приложение: n8n + PostgreSQL с историческими данными.
+#   docker compose up -d --wait   — поднять БД и n8n (UI: http://localhost:5678)
+#   ./scripts/sync.sh             — один прогон синхронизации из консоли
+# Переменные (адрес стенда, логин, пароль) берутся из файла .env рядом.
+
+services:
+  history-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: history
+      POSTGRES_USER: history
+      POSTGRES_PASSWORD: history
+    volumes:
+      - history_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    ports:
+      - "5440:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U history -d history"]
+      interval: 3s
+      retries: 20
+    restart: unless-stopped
+
+  n8n:
+    image: n8nio/n8n:3.7.6
+    entrypoint: ["/bin/sh", "/import/entrypoint.sh"]
+    environment:
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?set N8N_ENCRYPTION_KEY}
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_SECURE_COOKIE: "false"
+      GENERIC_TIMEZONE: Asia/Yekaterinburg
+      TZ: Asia/Yekaterinburg
+      API_BASE_URL: ${API_BASE_URL:?set API_BASE_URL}
+      STUDENT_LOGIN: ${STUDENT_LOGIN:?set STUDENT_LOGIN}
+      STUDENT_PASSWORD: ${STUDENT_PASSWORD:?set STUDENT_PASSWORD}
+    ports:
+      - "5678:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n:/import:ro
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /home/node/.n8n/.imported"]
+      interval: 3s
+      retries: 100
+      start_period: 10s
+    depends_on:
+      history-db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  history_data:
+  n8n_data:
