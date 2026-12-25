@@ -1,7 +1,7 @@
 -- БД исторических данных (Система 2).
 -- Хранит все детали, которые когда-либо приходили из CMS, в том числе удалённые.
 
-CREATE TABLE IF NOT EXISTS spares (
+CREATE TABLE IF NOT EXISTS parts (
     spare_code        TEXT PRIMARY KEY,
     spare_name        TEXT,
     spare_description TEXT,
@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS spares (
 );
 
 -- Журнал версий: каждая новая или изменённая версия детали.
-CREATE TABLE IF NOT EXISTS spares_history (
+CREATE TABLE IF NOT EXISTS parts_history (
     id                BIGSERIAL PRIMARY KEY,
     spare_code        TEXT        NOT NULL,
     spare_name        TEXT,
@@ -31,9 +31,9 @@ CREATE TABLE IF NOT EXISTS spares_history (
     recorded_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX IF NOT EXISTS spares_history_code_idx ON spares_history (spare_code);
+CREATE INDEX IF NOT EXISTS parts_history_code_idx ON parts_history (spare_code);
 
-CREATE OR REPLACE FUNCTION log_spare_version() RETURNS trigger AS $$
+CREATE OR REPLACE FUNCTION log_part_version() RETURNS trigger AS $$
 BEGIN
     IF TG_OP = 'INSERT' OR (
         NEW.spare_name, NEW.spare_description, NEW.spare_type, NEW.spare_status,
@@ -42,7 +42,7 @@ BEGIN
         OLD.spare_name, OLD.spare_description, OLD.spare_type, OLD.spare_status,
         OLD.price, OLD.quantity, OLD.updated_at, OLD.is_deleted
     ) THEN
-        INSERT INTO spares_history (
+        INSERT INTO parts_history (
             spare_code, spare_name, spare_description, spare_type, spare_status,
             price, quantity, updated_at, is_deleted
         ) VALUES (
@@ -54,21 +54,24 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-DROP TRIGGER IF EXISTS spares_versioning ON spares;
-CREATE TRIGGER spares_versioning
-    AFTER INSERT OR UPDATE ON spares
-    FOR EACH ROW EXECUTE FUNCTION log_spare_version();
+DROP TRIGGER IF EXISTS parts_versioning ON parts;
+CREATE TRIGGER parts_versioning
+    AFTER INSERT OR UPDATE ON parts
+    FOR EACH ROW EXECUTE FUNCTION log_part_version();
 
--- Журнал запусков синхронизации и ответов Report API.
-CREATE TABLE IF NOT EXISTS sync_runs (
+-- Журнал прогонов синхронизации и ответов Report API.
+CREATE TABLE IF NOT EXISTS sync_log (
     id             BIGSERIAL PRIMARY KEY,
     started_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-    received       INTEGER,
-    inserted       INTEGER,
-    updated        INTEGER,
-    deleted        INTEGER,
-    csv_rows       INTEGER,
-    report_result  INTEGER,
+    duration_ms    INTEGER,       -- сколько длился прогон, миллисекунды
+    received       INTEGER,       -- пришло деталей из CMS
+    inserted       INTEGER,       -- добавлено новых
+    updated        INTEGER,       -- обновлено изменившихся
+    deleted        INTEGER,       -- помечено удалёнными в этом прогоне
+    csv_rows       INTEGER,       -- строк ушло в отчёт
+    total_in_db    INTEGER,       -- всего деталей в БД после прогона
+    deleted_in_db  INTEGER,       -- из них помечены удалёнными
+    report_result  INTEGER,       -- оценка от Report API
     report_period  INTEGER,
     report_message TEXT
 );

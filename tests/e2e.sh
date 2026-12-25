@@ -20,7 +20,7 @@ run_sync() {
   $COMPOSE exec -T history-db psql -U history -d history -tA -c \
     "SELECT received || ' ' || inserted || ' ' || updated || ' ' || deleted || ' ' || csv_rows
             || ' ' || report_result || ' | ' || report_message
-     FROM sync_runs ORDER BY id DESC LIMIT 1"
+     FROM sync_log ORDER BY id DESC LIMIT 1"
 }
 
 check() {
@@ -46,7 +46,13 @@ check "${out%% |*}" "65 5 10 40 105 5" "новые, изменённые и уд
 echo "  $(echo "$out" | sed 's/.*| //')"
 
 history=$($COMPOSE exec -T history-db psql -U history -d history -tA -c \
-  "SELECT count(*) FROM spares WHERE is_deleted")
+  "SELECT count(*) FROM parts WHERE is_deleted")
 check "$history" "40" "удалённые из CMS детали остались в БД"
+
+# Новая фича: лог прогона пишет длительность и счётчики по БД.
+stats=$($COMPOSE exec -T history-db psql -U history -d history -tA -c \
+  "SELECT (duration_ms > 0) || ' ' || total_in_db || ' ' || deleted_in_db
+   FROM sync_log ORDER BY id DESC LIMIT 1")
+check "$stats" "true 105 40" "в логе есть длительность и счётчики (всего/удалено)"
 
 echo "Все проверки пройдены."

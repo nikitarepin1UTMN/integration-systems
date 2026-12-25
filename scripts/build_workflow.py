@@ -47,7 +47,9 @@ const payload = JSON.stringify(rows);
 if (payload.includes('$cms$')) {
   throw new Error('В данных встретился разделитель $cms$, запрос собрать нельзя');
 }
-return [{ json: { received: rows.length, payload } }];
+// startedAtMs запоминаем здесь, в первом же узле обработки, чтобы в конце
+// посчитать, сколько длился весь прогон.
+return [{ json: { received: rows.length, payload, startedAtMs: Date.now() } }];
 """.strip()
 
 UPSERT_SQL = """
@@ -60,7 +62,7 @@ WITH incoming AS (
 changed AS (
     SELECT i.spare_code
     FROM incoming i
-    JOIN spares s USING (spare_code)
+    JOIN parts s USING (spare_code)
     WHERE (s.spare_name, s.spare_description, s.spare_type, s.spare_status,
            s.price, s.quantity, s.updated_at, s.is_deleted)
           IS DISTINCT FROM
@@ -68,7 +70,7 @@ changed AS (
            i.price, i.quantity, i.updated_at, FALSE)
 ),
 upserted AS (
-    INSERT INTO spares (spare_code, spare_name, spare_description, spare_type,
+    INSERT INTO parts (spare_code, spare_name, spare_description, spare_type,
                         spare_status, price, quantity, updated_at)
     SELECT spare_code, spare_name, spare_description, spare_type,
            spare_status, price, quantity, updated_at
@@ -88,7 +90,7 @@ upserted AS (
 ),
 deleted AS (
     -- Деталей больше нет в CMS: не удаляем, а помечаем, история сохраняется.
-    UPDATE spares SET is_deleted = TRUE, deleted_at = now()
+    UPDATE parts SET is_deleted = TRUE, deleted_at = now()
     WHERE NOT is_deleted
       AND spare_code NOT IN (SELECT spare_code FROM incoming)
     RETURNING spare_code
@@ -103,7 +105,7 @@ SELECT
 SELECT_SQL = """
 SELECT spare_code, spare_name, spare_description, spare_type, spare_status,
        price, quantity, updated_at
-FROM spares
+FROM parts
 ORDER BY spare_code;
 """.strip()
 
@@ -130,14 +132,18 @@ return [{ json: { rows: lines.length, csv: lines.join('\n') } }];
 """.strip()
 
 LOG_SQL = """
-INSERT INTO sync_runs (received, inserted, updated, deleted, csv_rows,
-                       report_result, report_period, report_message)
+INSERT INTO sync_log (duration_ms, received, inserted, updated, deleted, csv_rows,
+                      total_in_db, deleted_in_db,
+                      report_result, report_period, report_message)
 VALUES (
-    {{ $('БД: сохранить детали').first().json.received }},
-    {{ $('БД: сохранить детали').first().json.inserted }},
-    {{ $('БД: сохранить детали').first().json.updated }},
-    {{ $('БД: сохранить детали').first().json.deleted }},
-    {{ $('Сформировать CSV').first().json.rows }},
+    {{ Date.now() - $('Шаг 2. Собрать и почистить').first().json.startedAtMs }},
+    {{ $('Шаг 3. Записать в историю (БД)').first().json.received }},
+    {{ $('Шаг 3. Записать в историю (БД)').first().json.inserted }},
+    {{ $('Шаг 3. Записать в историю (БД)').first().json.updated }},
+    {{ $('Шаг 3. Записать в историю (БД)').first().json.deleted }},
+    {{ $('Шаг 5. Собрать CSV').first().json.rows }},
+    (SELECT count(*) FROM parts),
+    (SELECT count(*) FROM parts WHERE is_deleted),
     {{ $json.result ?? 'NULL' }},
     {{ $json.period ?? 'NULL' }},
     $msg${{ String($json.lastSyncMessage ?? '').replaceAll('$msg$', '') }}$msg$
@@ -160,16 +166,16 @@ def node(name, node_type, version, position, parameters, **extra):
 
 
 nodes = [
-    node("Запуск вручную", "n8n-nodes-base.manualTrigger", 1, [0, 0], {}),
+    node("Старт вручную", "n8n-nodes-base.manualTrigger", 1, [0, 0], {}),
     node(
-        "Каждый час",
+        "По расписанию (раз в час)",
         "n8n-nodes-base.scheduleTrigger",
         1.2,
         [0, 200],
         {"rule": {"interval": [{"field": "hours", "hoursInterval": 1}]}},
     ),
     node(
-        "CMS: получить детали",
+        "Шаг 1. Забрать детали из CMS",
         "n8n-nodes-base.httpRequest",
         4.2,
         [240, 100],
@@ -201,14 +207,14 @@ nodes = [
         **RETRY,
     ),
     node(
-        "Подготовить пакет",
+        "Шаг 2. Собрать и почистить",
         "n8n-nodes-base.code",
         2,
         [480, 100],
         {"jsCode": PREPARE_JS},
     ),
     node(
-        "БД: сохранить детали",
+        "Шаг 3. Записать в историю (БД)",
         "n8n-nodes-base.postgres",
         2.5,
         [720, 100],
@@ -216,16 +222,16 @@ nodes = [
         credentials=PG_CREDENTIAL,
     ),
     node(
-        "БД: все детали",
+        "Шаг 4. Прочитать всю историю",
         "n8n-nodes-base.postgres",
         2.5,
         [960, 100],
         {"operation": "executeQuery", "query": SELECT_SQL, "options": {}},
         credentials=PG_CREDENTIAL,
     ),
-    node("Сформировать CSV", "n8n-nodes-base.code", 2, [1200, 100], {"jsCode": CSV_JS}),
+    node("Шаг 5. Собрать CSV", "n8n-nodes-base.code", 2, [1200, 100], {"jsCode": CSV_JS}),
     node(
-        "Report API: токен",
+        "Шаг 6. Получить токен",
         "n8n-nodes-base.httpRequest",
         4.2,
         [1440, 100],
@@ -243,7 +249,7 @@ nodes = [
         **RETRY,
     ),
     node(
-        "Report API: отправить CSV",
+        "Шаг 7. Отправить отчёт",
         "n8n-nodes-base.httpRequest",
         4.2,
         [1680, 100],
@@ -257,13 +263,13 @@ nodes = [
             "sendBody": True,
             "contentType": "raw",
             "rawContentType": "text/csv; charset=utf-8",
-            "body": "={{ $('Сформировать CSV').first().json.csv }}",
+            "body": "={{ $('Шаг 5. Собрать CSV').first().json.csv }}",
             "options": {"timeout": 60000},
         },
         **RETRY,
     ),
     node(
-        "БД: журнал запуска",
+        "Шаг 8. Записать лог прогона",
         "n8n-nodes-base.postgres",
         2.5,
         [1920, 100],
@@ -279,8 +285,8 @@ def link(target):
 
 order = [n["name"] for n in nodes[2:]]
 connections = {
-    "Запуск вручную": link(order[0]),
-    "Каждый час": link(order[0]),
+    "Старт вручную": link(order[0]),
+    "По расписанию (раз в час)": link(order[0]),
 }
 for current, nxt in zip(order, order[1:]):
     connections[current] = link(nxt)

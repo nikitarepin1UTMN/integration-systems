@@ -9,6 +9,6 @@ docker compose exec -T -e N8N_RUNNERS_BROKER_PORT=5680 n8n n8n execute --id=CmsS
 
 echo "Последний запуск синхронизации:"
 docker compose exec -T history-db psql -U history -d history -x -c \
-  "SELECT started_at, received, inserted, updated, deleted, csv_rows,
-          report_result, report_period, report_message
-   FROM sync_runs ORDER BY id DESC LIMIT 1"
+  "SELECT started_at, duration_ms, received, inserted, updated, deleted, csv_rows,
+          total_in_db, deleted_in_db, report_result, report_period, report_message
+   FROM sync_log ORDER BY id DESC LIMIT 1"

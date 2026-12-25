@@ -6,8 +6,8 @@
     "nodes": [
       {
         "parameters": {},
-        "id": "Запуск вручную",
-        "name": "Запуск вручную",
+        "id": "Старт вручную",
+        "name": "Старт вручную",
         "type": "n8n-nodes-base.manualTrigger",
         "typeVersion": 1,
         "position": [
@@ -26,8 +26,8 @@
             ]
           }
         },
-        "id": "Каждый час",
-        "name": "Каждый час",
+        "id": "По расписанию (раз в час)",
+        "name": "По расписанию (раз в час)",
         "type": "n8n-nodes-base.scheduleTrigger",
         "typeVersion": 1.2,
         "position": [
@@ -76,8 +76,8 @@
             "timeout": 30000
           }
         },
-        "id": "CMS: получить детали",
-        "name": "CMS: получить детали",
+        "id": "Шаг 1. Забрать детали из CMS",
+        "name": "Шаг 1. Забрать детали из CMS",
         "type": "n8n-nodes-base.httpRequest",
         "typeVersion": 4.2,
         "position": [
@@ -91,10 +91,10 @@
       },
       {
         "parameters": {
-          "jsCode": "// Собираем все страницы CMS в один пакет и убираем дубли по spareCode.\nconst spares = new Map();\nfor (const item of $input.all()) {\n  const s = item.json;\n  if (!s || !s.spareCode) continue;\n  spares.set(String(s.spareCode), s);\n}\n\nconst text = (v) => (v === undefined || v === null ? null : String(v));\nconst rows = [...spares.values()].map((s) => ({\n  spare_code: String(s.spareCode),\n  spare_name: text(s.spareName),\n  spare_description: text(s.spareDescription),\n  spare_type: text(s.spareType),\n  spare_status: text(s.spareStatus),\n  price: text(s.price),\n  quantity: s.quantity === undefined || s.quantity === null ? null : Number(s.quantity),\n  updated_at: text(s.updatedAt),\n}));\n\nif (rows.length === 0) {\n  throw new Error('CMS вернула 0 деталей: синхронизацию останавливаем, чтобы не пометить всё удалённым');\n}\n\nconst payload = JSON.stringify(rows);\nif (payload.includes('$cms$')) {\n  throw new Error('В данных встретился разделитель $cms$, запрос собрать нельзя');\n}\nreturn [{ json: { received: rows.length, payload } }];"
+          "jsCode": "// Собираем все страницы CMS в один пакет и убираем дубли по spareCode.\nconst spares = new Map();\nfor (const item of $input.all()) {\n  const s = item.json;\n  if (!s || !s.spareCode) continue;\n  spares.set(String(s.spareCode), s);\n}\n\nconst text = (v) => (v === undefined || v === null ? null : String(v));\nconst rows = [...spares.values()].map((s) => ({\n  spare_code: String(s.spareCode),\n  spare_name: text(s.spareName),\n  spare_description: text(s.spareDescription),\n  spare_type: text(s.spareType),\n  spare_status: text(s.spareStatus),\n  price: text(s.price),\n  quantity: s.quantity === undefined || s.quantity === null ? null : Number(s.quantity),\n  updated_at: text(s.updatedAt),\n}));\n\nif (rows.length === 0) {\n  throw new Error('CMS вернула 0 деталей: синхронизацию останавливаем, чтобы не пометить всё удалённым');\n}\n\nconst payload = JSON.stringify(rows);\nif (payload.includes('$cms$')) {\n  throw new Error('В данных встретился разделитель $cms$, запрос собрать нельзя');\n}\n// startedAtMs запоминаем здесь, в первом же узле обработки, чтобы в конце\n// посчитать, сколько длился весь прогон.\nreturn [{ json: { received: rows.length, payload, startedAtMs: Date.now() } }];"
         },
-        "id": "Подготовить пакет",
-        "name": "Подготовить пакет",
+        "id": "Шаг 2. Собрать и почистить",
+        "name": "Шаг 2. Собрать и почистить",
         "type": "n8n-nodes-base.code",
         "typeVersion": 2,
         "position": [
@@ -105,11 +105,11 @@
       {
         "parameters": {
           "operation": "executeQuery",
-          "query": "=WITH incoming AS (\n    SELECT * FROM json_to_recordset($cms${{ $json.payload }}$cms$::json) AS x(\n        spare_code TEXT, spare_name TEXT, spare_description TEXT, spare_type TEXT,\n        spare_status TEXT, price TEXT, quantity INTEGER, updated_at TEXT\n    )\n),\nchanged AS (\n    SELECT i.spare_code\n    FROM incoming i\n    JOIN spares s USING (spare_code)\n    WHERE (s.spare_name, s.spare_description, s.spare_type, s.spare_status,\n           s.price, s.quantity, s.updated_at, s.is_deleted)\n          IS DISTINCT FROM\n          (i.spare_name, i.spare_description, i.spare_type, i.spare_status,\n           i.price, i.quantity, i.updated_at, FALSE)\n),\nupserted AS (\n    INSERT INTO spares (spare_code, spare_name, spare_description, spare_type,\n                        spare_status, price, quantity, updated_at)\n    SELECT spare_code, spare_name, spare_description, spare_type,\n           spare_status, price, quantity, updated_at\n    FROM incoming\n    ON CONFLICT (spare_code) DO UPDATE SET\n        spare_name        = EXCLUDED.spare_name,\n        spare_description = EXCLUDED.spare_description,\n        spare_type        = EXCLUDED.spare_type,\n        spare_status      = EXCLUDED.spare_status,\n        price             = EXCLUDED.price,\n        quantity          = EXCLUDED.quantity,\n        updated_at        = EXCLUDED.updated_at,\n        is_deleted        = FALSE,\n        deleted_at        = NULL,\n        last_seen_at      = now()\n    RETURNING (xmax = 0) AS inserted\n),\ndeleted AS (\n    -- Деталей больше нет в CMS: не удаляем, а помечаем, история сохраняется.\n    UPDATE spares SET is_deleted = TRUE, deleted_at = now()\n    WHERE NOT is_deleted\n      AND spare_code NOT IN (SELECT spare_code FROM incoming)\n    RETURNING spare_code\n)\nSELECT\n    (SELECT count(*) FROM incoming)::int                        AS received,\n    (SELECT count(*) FROM upserted WHERE inserted)::int         AS inserted,\n    (SELECT count(*) FROM changed)::int                         AS updated,\n    (SELECT count(*) FROM deleted)::int                         AS deleted;",
+          "query": "=WITH incoming AS (\n    SELECT * FROM json_to_recordset($cms${{ $json.payload }}$cms$::json) AS x(\n        spare_code TEXT, spare_name TEXT, spare_description TEXT, spare_type TEXT,\n        spare_status TEXT, price TEXT, quantity INTEGER, updated_at TEXT\n    )\n),\nchanged AS (\n    SELECT i.spare_code\n    FROM incoming i\n    JOIN parts s USING (spare_code)\n    WHERE (s.spare_name, s.spare_description, s.spare_type, s.spare_status,\n           s.price, s.quantity, s.updated_at, s.is_deleted)\n          IS DISTINCT FROM\n          (i.spare_name, i.spare_description, i.spare_type, i.spare_status,\n           i.price, i.quantity, i.updated_at, FALSE)\n),\nupserted AS (\n    INSERT INTO parts (spare_code, spare_name, spare_description, spare_type,\n                        spare_status, price, quantity, updated_at)\n    SELECT spare_code, spare_name, spare_description, spare_type,\n           spare_status, price, quantity, updated_at\n    FROM incoming\n    ON CONFLICT (spare_code) DO UPDATE SET\n        spare_name        = EXCLUDED.spare_name,\n        spare_description = EXCLUDED.spare_description,\n        spare_type        = EXCLUDED.spare_type,\n        spare_status      = EXCLUDED.spare_status,\n        price             = EXCLUDED.price,\n        quantity          = EXCLUDED.quantity,\n        updated_at        = EXCLUDED.updated_at,\n        is_deleted        = FALSE,\n        deleted_at        = NULL,\n        last_seen_at      = now()\n    RETURNING (xmax = 0) AS inserted\n),\ndeleted AS (\n    -- Деталей больше нет в CMS: не удаляем, а помечаем, история сохраняется.\n    UPDATE parts SET is_deleted = TRUE, deleted_at = now()\n    WHERE NOT is_deleted\n      AND spare_code NOT IN (SELECT spare_code FROM incoming)\n    RETURNING spare_code\n)\nSELECT\n    (SELECT count(*) FROM incoming)::int                        AS received,\n    (SELECT count(*) FROM upserted WHERE inserted)::int         AS inserted,\n    (SELECT count(*) FROM changed)::int                         AS updated,\n    (SELECT count(*) FROM deleted)::int                         AS deleted;",
           "options": {}
         },
-        "id": "БД: сохранить детали",
-        "name": "БД: сохранить детали",
+        "id": "Шаг 3. Записать в историю (БД)",
+        "name": "Шаг 3. Записать в историю (БД)",
         "type": "n8n-nodes-base.postgres",
         "typeVersion": 2.5,
         "position": [
@@ -126,11 +126,11 @@
       {
         "parameters": {
           "operation": "executeQuery",
-          "query": "SELECT spare_code, spare_name, spare_description, spare_type, spare_status,\n       price, quantity, updated_at\nFROM spares\nORDER BY spare_code;",
+          "query": "SELECT spare_code, spare_name, spare_description, spare_type, spare_status,\n       price, quantity, updated_at\nFROM parts\nORDER BY spare_code;",
           "options": {}
         },
-        "id": "БД: все детали",
-        "name": "БД: все детали",
+        "id": "Шаг 4. Прочитать всю историю",
+        "name": "Шаг 4. Прочитать всю историю",
         "type": "n8n-nodes-base.postgres",
         "typeVersion": 2.5,
         "position": [
@@ -148,8 +148,8 @@
         "parameters": {
           "jsCode": "// CSV для Report API: без заголовка, разделитель ';', перенос строки \\n, UTF-8.\nconst COLUMNS = [\n  'spare_code', 'spare_name', 'spare_description', 'spare_type',\n  'spare_status', 'price', 'quantity', 'updated_at',\n];\n\nconst cell = (value) => {\n  if (value === undefined || value === null) return '';\n  const s = String(value);\n  // Экранируем только если без этого строка развалится на лишние колонки/строки.\n  return /[;\"\\r\\n]/.test(s) ? '\"' + s.replace(/\"/g, '\"\"') + '\"' : s;\n};\n\nconst lines = $input.all()\n  .map((item) => item.json)\n  .filter((row) => row.spare_code)\n  .map((row) => COLUMNS.map((c) => cell(row[c])).join(';'));\n\nreturn [{ json: { rows: lines.length, csv: lines.join('\\n') } }];"
         },
-        "id": "Сформировать CSV",
-        "name": "Сформировать CSV",
+        "id": "Шаг 5. Собрать CSV",
+        "name": "Шаг 5. Собрать CSV",
         "type": "n8n-nodes-base.code",
         "typeVersion": 2,
         "position": [
@@ -168,8 +168,8 @@
             "timeout": 30000
           }
         },
-        "id": "Report API: токен",
-        "name": "Report API: токен",
+        "id": "Шаг 6. Получить токен",
+        "name": "Шаг 6. Получить токен",
         "type": "n8n-nodes-base.httpRequest",
         "typeVersion": 4.2,
         "position": [
@@ -196,13 +196,13 @@
           "sendBody": true,
           "contentType": "raw",
           "rawContentType": "text/csv; charset=utf-8",
-          "body": "={{ $('Сформировать CSV').first().json.csv }}",
+          "body": "={{ $('Шаг 5. Собрать CSV').first().json.csv }}",
           "options": {
             "timeout": 60000
           }
         },
-        "id": "Report API: отправить CSV",
-        "name": "Report API: отправить CSV",
+        "id": "Шаг 7. Отправить отчёт",
+        "name": "Шаг 7. Отправить отчёт",
         "type": "n8n-nodes-base.httpRequest",
         "typeVersion": 4.2,
         "position": [
@@ -216,11 +216,11 @@
       {
         "parameters": {
           "operation": "executeQuery",
-          "query": "=INSERT INTO sync_runs (received, inserted, updated, deleted, csv_rows,\n                       report_result, report_period, report_message)\nVALUES (\n    {{ $('БД: сохранить детали').first().json.received }},\n    {{ $('БД: сохранить детали').first().json.inserted }},\n    {{ $('БД: сохранить детали').first().json.updated }},\n    {{ $('БД: сохранить детали').first().json.deleted }},\n    {{ $('Сформировать CSV').first().json.rows }},\n    {{ $json.result ?? 'NULL' }},\n    {{ $json.period ?? 'NULL' }},\n    $msg${{ String($json.lastSyncMessage ?? '').replaceAll('$msg$', '') }}$msg$\n)\nRETURNING *;",
+          "query": "=INSERT INTO sync_log (duration_ms, received, inserted, updated, deleted, csv_rows,\n                      total_in_db, deleted_in_db,\n                      report_result, report_period, report_message)\nVALUES (\n    {{ Date.now() - $('Шаг 2. Собрать и почистить').first().json.startedAtMs }},\n    {{ $('Шаг 3. Записать в историю (БД)').first().json.received }},\n    {{ $('Шаг 3. Записать в историю (БД)').first().json.inserted }},\n    {{ $('Шаг 3. Записать в историю (БД)').first().json.updated }},\n    {{ $('Шаг 3. Записать в историю (БД)').first().json.deleted }},\n    {{ $('Шаг 5. Собрать CSV').first().json.rows }},\n    (SELECT count(*) FROM parts),\n    (SELECT count(*) FROM parts WHERE is_deleted),\n    {{ $json.result ?? 'NULL' }},\n    {{ $json.period ?? 'NULL' }},\n    $msg${{ String($json.lastSyncMessage ?? '').replaceAll('$msg$', '') }}$msg$\n)\nRETURNING *;",
           "options": {}
         },
-        "id": "БД: журнал запуска",
-        "name": "БД: журнал запуска",
+        "id": "Шаг 8. Записать лог прогона",
+        "name": "Шаг 8. Записать лог прогона",
         "type": "n8n-nodes-base.postgres",
         "typeVersion": 2.5,
         "position": [
@@ -236,99 +236,99 @@
       }
     ],
     "connections": {
-      "Запуск вручную": {
+      "Старт вручную": {
         "main": [
           [
             {
-              "node": "CMS: получить детали",
+              "node": "Шаг 1. Забрать детали из CMS",
               "type": "main",
               "index": 0
             }
           ]
         ]
       },
-      "Каждый час": {
+      "По расписанию (раз в час)": {
         "main": [
           [
             {
-              "node": "CMS: получить детали",
+              "node": "Шаг 1. Забрать детали из CMS",
               "type": "main",
               "index": 0
             }
           ]
         ]
       },
-      "CMS: получить детали": {
+      "Шаг 1. Забрать детали из CMS": {
         "main": [
           [
             {
-              "node": "Подготовить пакет",
+              "node": "Шаг 2. Собрать и почистить",
               "type": "main",
               "index": 0
             }
           ]
         ]
       },
-      "Подготовить пакет": {
+      "Шаг 2. Собрать и почистить": {
         "main": [
           [
             {
-              "node": "БД: сохранить детали",
+              "node": "Шаг 3. Записать в историю (БД)",
               "type": "main",
               "index": 0
             }
           ]
         ]
       },
-      "БД: сохранить детали": {
+      "Шаг 3. Записать в историю (БД)": {
         "main": [
           [
             {
-              "node": "БД: все детали",
+              "node": "Шаг 4. Прочитать всю историю",
               "type": "main",
               "index": 0
             }
           ]
         ]
       },
-      "БД: все детали": {
+      "Шаг 4. Прочитать всю историю": {
         "main": [
           [
             {
-              "node": "Сформировать CSV",
+              "node": "Шаг 5. Собрать CSV",
               "type": "main",
               "index": 0
             }
           ]
         ]
       },
-      "Сформировать CSV": {
+      "Шаг 5. Собрать CSV": {
         "main": [
           [
             {
-              "node": "Report API: токен",
+              "node": "Шаг 6. Получить токен",
               "type": "main",
               "index": 0
             }
           ]
         ]
       },
-      "Report API: токен": {
+      "Шаг 6. Получить токен": {
         "main": [
           [
             {
-              "node": "Report API: отправить CSV",
+              "node": "Шаг 7. Отправить отчёт",
               "type": "main",
               "index": 0
             }
           ]
         ]
       },
-      "Report API: отправить CSV": {
+      "Шаг 7. Отправить отчёт": {
         "main": [
           [
             {
-              "node": "БД: журнал запуска",
+              "node": "Шаг 8. Записать лог прогона",
               "type": "main",
               "index": 0
             }
